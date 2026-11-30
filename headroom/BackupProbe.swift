@@ -19,7 +19,7 @@ struct BackupSaveEvidence: Codable, Equatable {
 final class BackupProbe {
     private var cached: (volumes: Set<UUID>, save: BackupSaveEvidence)?
 
-    private static func formatter(_ format: String, zone: TimeZone = .current) -> DateFormatter {
+    static func formatter(_ format: String, zone: TimeZone = .current) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = zone
@@ -27,23 +27,22 @@ final class BackupProbe {
         return formatter
     }
 
-    // Both fixed queries have small output: one status or a single generation's success events.
-    private static func output(_ executable: String, _ arguments: [String], timeout: Int) -> Data? {
+    static func output(_ executable: String, _ arguments: [String], timeout: Int) -> Data? {
         let process = Process()
         let pipe = Pipe()
-        let exited = DispatchSemaphore(value: 0)
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
-        process.terminationHandler = { _ in exited.signal() }
         do { try process.run() } catch { return nil }
-        guard exited.wait(timeout: .now() + .seconds(timeout)) == .success else {
-            if process.isRunning { process.terminate() }
-            return nil
-        }
+        // Drain while the command runs, including long APFS snapshot lists.
+        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(timeout), execute: deadline)
+        defer { deadline.cancel() }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
         guard process.terminationStatus == 0 else { return nil }
-        return pipe.fileHandleForReading.readDataToEndOfFile()
+        return data
     }
 
     func status() -> BackupStatusSample {
@@ -113,19 +112,26 @@ final class BackupProbe {
         return evidence
     }
 
+    static func savedGeneration(_ message: String) -> (volume: UUID, name: String)? {
+        guard message.hasPrefix("Successfully completed backing up "), message.hasSuffix("'"),
+              let separator = message.range(of: " to '/Volumes/.timemachine/") else { return nil }
+        let path = message[separator.upperBound...].dropLast().components(separatedBy: "/")
+        guard (2...3).contains(path.count), let volume = UUID(uuidString: path[0]),
+              path[1].range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}\.backup$"#, options: .regularExpression) != nil,
+              path.dropFirst().allSatisfy({ $0 == path[1] }) else { return nil }
+        return (volume, path[1])
+    }
+
     static func matchSuccess(_ events: Data, generation: Generation, name: String) -> BackupSaveEvidence? {
         let timestamps = formatter("yyyy-MM-dd HH:mm:ss.SSSSSSZ")
         var latest: Date?
         for line in events.split(separator: 0x0a) {
             guard let event = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                   let message = event["eventMessage"] as? String,
-                  message.hasPrefix("Successfully completed backing up "), message.hasSuffix("'"),
-                  let separator = message.range(of: " to '/Volumes/.timemachine/"),
+                  let saved = savedGeneration(message), generation.volumes.contains(saved.volume),
+                  saved.name == name,
                   let timestamp = event["timestamp"] as? String, let date = timestamps.date(from: timestamp),
                   date >= generation.date else { continue }
-            let path = message[separator.upperBound...].dropLast().split(separator: "/")
-            guard path.count >= 2, let volume = UUID(uuidString: String(path[0])), generation.volumes.contains(volume),
-                  path.dropFirst().allSatisfy({ $0 == name }) else { continue }
             latest = max(latest ?? date, date)
         }
         return latest.map { BackupSaveEvidence(destinationID: generation.id, destinationName: generation.name,

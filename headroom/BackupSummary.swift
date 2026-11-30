@@ -40,6 +40,17 @@ struct BackupSummary: View {
                 Text("バックアップを観測すると、ここに実空きの最小値と終了時の値が表示されます。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Toggle("外付けへの保存を確認した回の内蔵復元点を自動で整理",
+                   isOn: Binding(get: { monitor.cleanupEnabled }, set: monitor.setCleanupEnabled))
+                .toggleStyle(.checkbox)
+                .help("この設定をオンにした後のバックアップが対象です。整理した時点に戻すには外付けを接続します。")
+            if monitor.cleanupEnabled, let notice = monitor.cleanupNotice {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
+            }
+            if let receipt = monitor.lastCleanup {
+                Text("内蔵復元点を1件整理　\(stamp(receipt.cleaned))（\(receipt.destination)に保存済み）")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .font(.callout)
         .frame(maxWidth: .infinity, alignment: .leading)
