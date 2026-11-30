@@ -51,8 +51,11 @@ struct BackupCleanup {
         var pairs: [Pair] = []
         var previous: Date?
         for line in events.split(separator: 10) {
-            guard let row = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
-                  let message = row["eventMessage"] as? String else { continue }
+            guard let row = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return [] }
+            guard let message = row["eventMessage"] as? String else {
+                if row["finished"] != nil { continue }
+                return []
+            }
             guard row["subsystem"] as? String == "com.apple.TimeMachine",
                   let path = row["processImagePath"] as? String,
                   ["/System/Library/CoreServices/TimeMachine/backupd",

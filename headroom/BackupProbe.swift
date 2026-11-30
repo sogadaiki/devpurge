@@ -28,21 +28,28 @@ final class BackupProbe {
     }
 
     static func output(_ executable: String, _ arguments: [String], timeout: Int) -> Data? {
+        final class Output { var data = Data() }
         let process = Process()
         let pipe = Pipe()
+        let exit = DispatchSemaphore(value: 0)
+        let output = Output()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { _ in exit.signal() }
         do { try process.run() } catch { return nil }
-        // Drain while the command runs, including long APFS snapshot lists.
-        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(timeout), execute: deadline)
-        defer { deadline.cancel() }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        // Drain long snapshot lists while the utility runs. A blocked disk or an
+        // inherited pipe must not keep the monitor waiting beyond this deadline.
+        let read = DispatchWorkItem { output.data = pipe.fileHandleForReading.readDataToEndOfFile() }
+        DispatchQueue.global(qos: .utility).async(execute: read)
+        let deadline = DispatchTime.now() + .seconds(timeout)
+        guard exit.wait(timeout: deadline) == .success, read.wait(timeout: deadline) == .success else {
+            if process.isRunning { process.terminate() }
+            return nil
+        }
         guard process.terminationStatus == 0 else { return nil }
-        return data
+        return output.data
     }
 
     func status() -> BackupStatusSample {

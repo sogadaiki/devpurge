@@ -3,6 +3,9 @@ import Foundation
 @main
 struct BackupProbeTests {
     static func main() throws {
+        let large = BackupProbe.output("/usr/bin/head", ["-c", "262144", "/dev/zero"], timeout: 5)
+        precondition(large?.count == 262144)
+        precondition(BackupProbe.output("/bin/sleep", ["3"], timeout: 1) == nil)
         let status = BackupProbe.parseStatus(Data("""
         Backup session status:
         {

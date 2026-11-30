@@ -91,6 +91,11 @@ struct BackupCleanupTests {
         _ = d.check()
         precondition(d.removed == [localID])
 
+        var interrupted = events([begin, created, declared, copying])
+        interrupted.append(Data("truncated log record\n".utf8))
+        interrupted.append(events([saved]))
+        precondition(BackupCleanup.pairs(interrupted, since: start, until: start.addingTimeInterval(200)).isEmpty)
+
         for messages in [
             [created, declared, copying, saved], [begin, declared, copying, saved], [begin, created, copying, saved],
             [begin, created, declared, copying], [begin, created, declared, copying, begin, saved],
