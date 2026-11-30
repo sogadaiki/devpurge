@@ -114,6 +114,9 @@ struct BackupTracking: Codable, Equatable {
 
 final class BackupMonitor: ObservableObject {
     @Published private(set) var phase = BackupPhase.checking
+    @Published private(set) var cleanupEnabled: Bool
+    @Published private(set) var cleanupNotice: String?
+    @Published private(set) var lastCleanup: LocalCleanupReceipt?
     @Published private var tracking: BackupTracking
     var latest: BackupSaveEvidence? { tracking.latest }
     var run: BackupRun? { tracking.run }
@@ -121,6 +124,8 @@ final class BackupMonitor: ObservableObject {
     private let queue = DispatchQueue(label: "jp.devpurge.headroom.backup", qos: .utility)
     private let defaults: UserDefaults
     private static let key = "timeMachineObservations.v1"
+    private static let cleanupSinceKey = "externalBackupCleanupEnabledSince"
+    private static let cleanupReceiptKey = "externalBackupCleanupReceipt.v1"
     private let probe = BackupProbe()
     private let history: ((BackupSaveEvidence) -> BackupRun?)?
     private var inFlight = false
@@ -131,8 +136,20 @@ final class BackupMonitor: ObservableObject {
     init(defaults: UserDefaults = .standard, history: ((BackupSaveEvidence) -> BackupRun?)? = nil) {
         self.defaults = defaults
         self.history = history
+        cleanupEnabled = defaults.double(forKey: Self.cleanupSinceKey) > 0
+        lastCleanup = defaults.data(forKey: Self.cleanupReceiptKey)
+            .flatMap { try? JSONDecoder().decode(LocalCleanupReceipt.self, from: $0) }
         tracking = defaults.data(forKey: Self.key)
             .flatMap { try? JSONDecoder().decode(BackupTracking.self, from: $0) } ?? BackupTracking()
+    }
+
+    func setCleanupEnabled(_ enabled: Bool) {
+        guard cleanupEnabled != enabled else { return }
+        if enabled { defaults.set(Date().timeIntervalSince1970, forKey: Self.cleanupSinceKey) }
+        else { defaults.removeObject(forKey: Self.cleanupSinceKey) }
+        cleanupEnabled = enabled
+        cleanupNotice = nil
+        lastVerification = nil
     }
 
     // Called on the main queue by the app's existing timer and menu action.
@@ -146,6 +163,7 @@ final class BackupMonitor: ObservableObject {
         let previous = tracking
         let previousCheck = lastVerification
         let imported = attemptedImport
+        let enabledSince = defaults.double(forKey: Self.cleanupSinceKey)
         queue.async {
             let status = self.probe.status()
             let phase = BackupPhase(status)
@@ -176,10 +194,24 @@ final class BackupMonitor: ObservableObject {
             }
             let updated = next
             let attempted = importDate
+            let cleanup: LocalCleanupOutcome?
+            if verify, status.running == false, enabledSince > 0 {
+                cleanup = BackupCleanup().reconcile(since: Date(timeIntervalSince1970: enabledSince)) {
+                    self.defaults.double(forKey: Self.cleanupSinceKey) == enabledSince
+                }
+            } else { cleanup = nil }
             DispatchQueue.main.async {
                 self.publish(phase: phase, tracking: updated)
                 if verify { self.lastVerification = now }
                 self.attemptedImport = attempted
+                if case .removed(let receipt) = cleanup {
+                    self.lastCleanup = receipt
+                    if let data = try? JSONEncoder().encode(receipt) { self.defaults.set(data, forKey: Self.cleanupReceiptKey) }
+                }
+                if let cleanup, self.defaults.double(forKey: Self.cleanupSinceKey) == enabledSince {
+                    if case .waiting(let reason) = cleanup { self.cleanupNotice = reason }
+                    else { self.cleanupNotice = nil }
+                }
                 self.inFlight = false
             }
         }
