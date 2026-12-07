@@ -336,6 +336,21 @@ devpurge_cleanup() {
       fi
     fi
 
+    # Guard shared dependency dirs: skip if another worktree/main repo symlinks here
+    if [[ "$tier" == "project" && "$(basename "$path")" == "node_modules" ]] \
+       && declare -F _dp_find_symlink_referent >/dev/null; then
+      local nm_repo nm_ref
+      if nm_repo=$(_dp_git_main_repo "$(dirname "$path")"); then
+        nm_ref=$(_dp_find_symlink_referent "$nm_repo" "$path")
+        if [[ -n "$nm_ref" ]]; then
+          dp_warn "  SKIPPED: $path is referenced by symlink ($nm_ref)"
+          CLEANUP_LOG+=("${id}|SKIP|0|${desc}|Referenced by symlink (${nm_ref})")
+          CLEANUP_SKIPPED=$((CLEANUP_SKIPPED + 1))
+          continue
+        fi
+      fi
+    fi
+
     # Delete (or move to Trash with --trash; system tier always deletes)
     printf "  Deleting %-6s %s..." "$size_human" "$desc"
 
