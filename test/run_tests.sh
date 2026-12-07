@@ -1161,6 +1161,81 @@ assert_eq "single-pass finds .turbo under .codex/worktrees" "1" \
 rm -rf "$SP_ROOT"
 
 # ══════════════════════════════════════════════════════════════════════════════
+printf "\n=== test_symlink_dependency_guard ===\n\n"
+# ══════════════════════════════════════════════════════════════════════════════
+
+SYM_TMP="${HOME}/Desktop/devpurge-test-sym-$$"
+mkdir -p "${SYM_TMP}/origin.git" "${SYM_TMP}/repo"
+git init --bare -q "${SYM_TMP}/origin.git"
+git -C "${SYM_TMP}/repo" init -q -b main
+git -C "${SYM_TMP}/repo" config user.email "test@example.com"
+git -C "${SYM_TMP}/repo" config user.name "Test"
+git -C "${SYM_TMP}/repo" remote add origin "${SYM_TMP}/origin.git"
+printf 'node_modules/\n' > "${SYM_TMP}/repo/.gitignore"
+dd if=/dev/zero of="${SYM_TMP}/repo/base.bin" bs=1024 count=1200 2>/dev/null
+git -C "${SYM_TMP}/repo" add -A
+git -C "${SYM_TMP}/repo" commit -q -m "init"
+git -C "${SYM_TMP}/repo" push -q -u origin main
+
+ten_days_ago=$(($(date +%s) - 10 * 86400))
+git -C "${SYM_TMP}/repo" worktree add -q -b feat/old-deps "${SYM_TMP}/wt-old" main
+printf 'ok\n' > "${SYM_TMP}/wt-old/f.txt"
+git -C "${SYM_TMP}/wt-old" add f.txt
+GIT_AUTHOR_DATE="@${ten_days_ago} +0000" GIT_COMMITTER_DATE="@${ten_days_ago} +0000" \
+  git -C "${SYM_TMP}/wt-old" commit -q -m "old merged"
+git -C "${SYM_TMP}/repo" merge -q --ff-only feat/old-deps
+git -C "${SYM_TMP}/repo" push -q origin main
+mkdir -p "${SYM_TMP}/wt-old/node_modules"
+dd if=/dev/zero of="${SYM_TMP}/wt-old/node_modules/pkg.bin" bs=1024 count=1200 2>/dev/null
+
+# Main repo symlinks its node_modules into the merged idle worktree
+ln -s "${SYM_TMP}/wt-old/node_modules" "${SYM_TMP}/repo/node_modules"
+
+DEVPURGE_WORKTREE_AGE_DAYS=7
+SCAN_RESULTS=(); WT_COUNT=0; RV_COUNT=0; DEVPURGE_WT_ROOTS=()
+SCAN_TOTAL_BYTES=0; SCAN_REVIEW_BYTES=0
+_dp_scan_repo_worktrees "${SYM_TMP}/repo"
+sym_out=$(printf '%s\n' "${SCAN_RESULTS[@]+"${SCAN_RESULTS[@]}"}")
+assert_eq "worktree referenced by main node_modules symlink stays review" "1" \
+  "$(printf '%s\n' "$sym_out" | grep -c '|review|worktree: wt-old (merged but referenced by symlink (repo))' || true)"
+
+# Direct node_modules scan also demotes symlinked target to review
+SCAN_RESULTS=(); SCAN_TOTAL_BYTES=0; SCAN_REVIEW_BYTES=0; DEVPURGE_WT_ROOTS=()
+_dp_scan_all_project_dirs >/dev/null
+sym_nm_out=$(printf '%s\n' "${SCAN_RESULTS[@]+"${SCAN_RESULTS[@]}"}")
+assert_eq "node_modules referenced by main symlink is demoted to review" "1" \
+  "$(printf '%s\n' "$sym_nm_out" | grep -c "|${SYM_TMP}/wt-old/node_modules|review|" || true)"
+
+# Cleanup-time guard also blocks deletion even if a project row was scanned before symlink creation
+SCAN_RESULTS=("N99|${SYM_TMP}/wt-old/node_modules|project|node_modules (wt-old)|1M|1228800|")
+OPT_TRASH=0
+devpurge_cleanup all >/dev/null
+assert_exit_code "cleanup skips node_modules referenced by symlink" 0 test -f "${SYM_TMP}/wt-old/node_modules/pkg.bin"
+
+# Chained symlink through an intermediate worktree (wt-active -> wt-mid -> wt-old)
+rm -f "${SYM_TMP}/repo/node_modules"
+git -C "${SYM_TMP}/repo" worktree add -q -b feat/mid "${SYM_TMP}/wt-mid" main
+git -C "${SYM_TMP}/repo" worktree add -q -b feat/active "${SYM_TMP}/wt-active" main
+ln -s "${SYM_TMP}/wt-old/node_modules" "${SYM_TMP}/wt-mid/node_modules"
+ln -s "${SYM_TMP}/wt-mid/node_modules" "${SYM_TMP}/wt-active/node_modules"
+SCAN_RESULTS=(); WT_COUNT=0; RV_COUNT=0; DEVPURGE_WT_ROOTS=()
+SCAN_TOTAL_BYTES=0; SCAN_REVIEW_BYTES=0
+_dp_scan_repo_worktrees "${SYM_TMP}/repo"
+chain_out=$(printf '%s\n' "${SCAN_RESULTS[@]+"${SCAN_RESULTS[@]}"}")
+assert_eq "worktree referenced via chained symlink stays review" "1" \
+  "$(printf '%s\n' "$chain_out" | grep -c '|review|worktree: wt-old (merged but referenced by symlink' || true)"
+
+# Once symlinks are removed, the old merged worktree becomes removable again
+rm -f "${SYM_TMP}/wt-active/node_modules" "${SYM_TMP}/wt-mid/node_modules"
+SCAN_RESULTS=(); WT_COUNT=0; RV_COUNT=0; DEVPURGE_WT_ROOTS=()
+SCAN_TOTAL_BYTES=0; SCAN_REVIEW_BYTES=0
+_dp_scan_repo_worktrees "${SYM_TMP}/repo"
+unlinked_out=$(printf '%s\n' "${SCAN_RESULTS[@]+"${SCAN_RESULTS[@]}"}")
+assert_eq "unreferenced merged worktree becomes removable again" "1" \
+  "$(printf '%s\n' "$unlinked_out" | grep -c '|worktree|worktree: wt-old (merged, clean, idle 7d+)' || true)"
+rm -rf "$SYM_TMP"
+
+# ══════════════════════════════════════════════════════════════════════════════
 printf "\n=== Results ===\n\n"
 # ══════════════════════════════════════════════════════════════════════════════
 

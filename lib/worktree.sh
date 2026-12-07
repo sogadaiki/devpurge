@@ -78,6 +78,57 @@ _dp_ignored_unique() {
   printf '%s' "$found"
 }
 
+# Resolve the main repository root for any directory inside a repo or linked worktree.
+_dp_git_main_repo() {
+  local dir="$1" common
+  [[ -d "$dir" ]] || return 1
+  common=$(git -C "$dir" rev-parse --git-common-dir 2>/dev/null) || return 1
+  common=$(cd "$dir" && cd -P "$common" 2>/dev/null && pwd -P) || return 1
+  [[ "$(basename "$common")" == ".git" ]] || return 1
+  dirname "$common"
+}
+
+# Check whether any dependency symlink (node_modules, .venv, venv) in the main
+# repo or its other registered worktrees resolves into $2 ($target). Follows
+# chained symlinks via `cd -P`. Prints the first referring symlink path if found.
+_dp_find_symlink_referent() {
+  local repo="$1" target="$2" target_phys
+  [[ -d "$repo" && -d "$target" ]] || return 0
+  target_phys=$(cd -P "$target" 2>/dev/null && pwd -P) || return 0
+
+  local wt_dirs=() line wt_path
+  while IFS= read -r line; do
+    case "$line" in
+      worktree\ *)
+        wt_path="${line#worktree }"
+        [[ -d "$wt_path" ]] && wt_dirs+=("$wt_path")
+        ;;
+    esac
+  done < <(git -C "$repo" worktree list --porcelain 2>/dev/null)
+  if [[ ${#wt_dirs[@]} -eq 0 ]]; then
+    wt_dirs=("$repo")
+  fi
+
+  local wt_dir wt_phys link link_phys
+  for wt_dir in "${wt_dirs[@]}"; do
+    wt_phys=$(cd -P "$wt_dir" 2>/dev/null && pwd -P) || continue
+    # Ignore symlinks living inside the target itself
+    if [[ "$wt_phys" == "$target_phys" || "$wt_phys" == "$target_phys"/* ]]; then
+      continue
+    fi
+    while IFS= read -r link; do
+      [[ -n "$link" && -L "$link" ]] || continue
+      link_phys=$(cd -P "$link" 2>/dev/null && pwd -P) || continue
+      if [[ "$link_phys" == "$target_phys" || "$link_phys" == "$target_phys"/* ]]; then
+        printf '%s' "$link"
+        return 0
+      fi
+    done < <(find "$wt_dir" -maxdepth 2 \( -name .git -o -name build -o -name dist \) -prune -o \
+      \( -name node_modules -o -name .venv -o -name venv \) -type l -print 2>/dev/null)
+  done
+  return 0
+}
+
 # Scan one main repo's worktrees. Appends to SCAN_RESULTS.
 # Args: $1 = main repo path
 _dp_scan_repo_worktrees() {
@@ -231,9 +282,15 @@ _dp_classify_worktree() {
           if [[ -n "$ignored_unique" ]]; then
             state="${merge_kind} but has ignored files (e.g. $(basename "$ignored_unique"))"
           else
-            tier="worktree"
-            meta="remove:${repo}"
-            state="${merge_kind}, clean, idle ${req_age_days}d+"
+            local sym_ref
+            sym_ref=$(_dp_find_symlink_referent "$repo" "$wt")
+            if [[ -n "$sym_ref" ]]; then
+              state="${merge_kind} but referenced by symlink ($(basename "$(dirname "$sym_ref")"))"
+            else
+              tier="worktree"
+              meta="remove:${repo}"
+              state="${merge_kind}, clean, idle ${req_age_days}d+"
+            fi
           fi
         else
           state="${merge_kind} but recently active"

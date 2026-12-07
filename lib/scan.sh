@@ -93,7 +93,19 @@ _dp_scan_project_dirs() {
         fi
       fi
 
-      _dp_add_result "$id" "$found_path" "project" "$desc" "$size_kb"
+      local item_tier="project"
+      if [[ "$target_name" == "node_modules" ]] && declare -F _dp_find_symlink_referent >/dev/null; then
+        local nm_repo nm_ref
+        if nm_repo=$(_dp_git_main_repo "$(dirname "$found_path")"); then
+          nm_ref=$(_dp_find_symlink_referent "$nm_repo" "$found_path")
+          if [[ -n "$nm_ref" ]]; then
+            item_tier="review"
+            desc="${desc} - referenced by symlink ($(basename "$(dirname "$nm_ref")"))"
+          fi
+        fi
+      fi
+
+      _dp_add_result "$id" "$found_path" "$item_tier" "$desc" "$size_kb"
 
       printf "\r  Scanning %s: %-6s  %s" "$target_name" "$(bytes_to_human $((size_kb * 1024)))" "$desc"
     done < <(find "$search_path" -maxdepth 5 -name "$target_name" -type d -prune 2>/dev/null)
@@ -163,7 +175,19 @@ _dp_scan_all_project_dirs() {
         fi
       fi
 
-      _dp_add_result "$id" "$found_path" "project" "$desc" "$size_kb"
+      local item_tier="project"
+      if [[ "$target_name" == "node_modules" ]] && declare -F _dp_find_symlink_referent >/dev/null; then
+        local nm_repo nm_ref
+        if nm_repo=$(_dp_git_main_repo "$(dirname "$found_path")"); then
+          nm_ref=$(_dp_find_symlink_referent "$nm_repo" "$found_path")
+          if [[ -n "$nm_ref" ]]; then
+            item_tier="review"
+            desc="${desc} - referenced by symlink ($(basename "$(dirname "$nm_ref")"))"
+          fi
+        fi
+      fi
+
+      _dp_add_result "$id" "$found_path" "$item_tier" "$desc" "$size_kb"
 
       printf "\r  Scanning %s: %-6s  %s" "$target_name" "$(bytes_to_human $((size_kb * 1024)))" "$desc"
     done < <(find "$search_path" -maxdepth 5 \
