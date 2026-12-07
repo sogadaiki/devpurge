@@ -155,7 +155,9 @@ _dp_classify_worktree() {
   # Classification
   local state="" tier="" meta=""
 
-  if [[ "$locked" -eq 1 ]]; then
+  if devpurge_is_protected "$wt" || devpurge_is_protected "$repo"; then
+    state="protected path"
+  elif [[ "$locked" -eq 1 ]]; then
     state="locked"
   elif ! git -C "$wt" symbolic-ref --quiet HEAD >/dev/null 2>&1; then
     state="detached HEAD (review)"

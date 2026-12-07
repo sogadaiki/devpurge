@@ -1106,6 +1106,16 @@ assert_eq "unmerged pushed 2d worktree stays review (requires worktree_age_days=
   "$(printf '%s\n' "$ex_out" | grep -c '|review|worktree: wt-pushed-2d (unmerged, pushed but recently active)' || true)"
 assert_eq "[gone] unmerged branch is surfaced in review" "1" \
   "$(printf '%s\n' "$ex_out" | grep -c '|review|stale branches (\[gone\] upstream, likely squash-merged): 1 ' || true)"
+
+# Protected worktree stays review-only during scan (never listed as deletable)
+DEVPURGE_PROTECT_PATTERNS+=("wt-merged-2d")
+SCAN_RESULTS=(); WT_COUNT=0; RV_COUNT=0; DEVPURGE_WT_ROOTS=()
+SCAN_TOTAL_BYTES=0; SCAN_REVIEW_BYTES=0
+_dp_scan_repo_worktrees "${EX_TMP}/repo"
+prot_out=$(printf '%s\n' "${SCAN_RESULTS[@]+"${SCAN_RESULTS[@]}"}")
+assert_eq "protected worktree is classified as review (protected path)" "1" \
+  "$(printf '%s\n' "$prot_out" | grep -c '|review|worktree: wt-merged-2d (protected path)' || true)"
+unset 'DEVPURGE_PROTECT_PATTERNS[${#DEVPURGE_PROTECT_PATTERNS[@]}-1]'
 unset DEVPURGE_MERGED_WORKTREE_AGE_DAYS
 rm -rf "$EX_TMP"
 
