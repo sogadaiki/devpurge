@@ -25,7 +25,12 @@ _dp_dispose() {
       return 1
     fi
   else
-    rm -rf "$path" 2>/dev/null
+    if ! rm -rf "$path" 2>/dev/null; then
+      # Some caches (e.g. dotslash) mark extracted directories read-only (0555).
+      # Grant owner write only on non-symlink entries within the validated path.
+      find "$path" ! -type l -exec chmod u+w {} + 2>/dev/null || true
+      rm -rf "$path" 2>/dev/null
+    fi
   fi
 }
 

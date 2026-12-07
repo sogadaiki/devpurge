@@ -42,7 +42,7 @@ _dp_add_result() {
 # Args: $1=dir_name_to_find $2=id_prefix $3=desc_template ("%s" = repo name)
 _dp_scan_project_dirs() {
   local target_name="$1" id_prefix="$2" desc_template="$3"
-  local search_dirs=(Desktop Documents Projects Developer src repos code dev workspace work)
+  local search_dirs=(Desktop Documents Projects Developer src repos code dev workspace work .codex/worktrees)
   local count=0
   local now_epoch
   now_epoch=$(date +%s)
@@ -97,6 +97,80 @@ _dp_scan_project_dirs() {
 
       printf "\r  Scanning %s: %-6s  %s" "$target_name" "$(bytes_to_human $((size_kb * 1024)))" "$desc"
     done < <(find "$search_path" -maxdepth 5 -name "$target_name" -type d -prune 2>/dev/null)
+  done
+  return 0
+}
+
+# Single-pass project-artifact scanner: finds all regenerable build/dependency
+# dirs in one pruned traversal (faster and avoids double-counting e.g.
+# .next/standalone/node_modules).
+_dp_scan_all_project_dirs() {
+  local search_dirs=(Desktop Documents Projects Developer src repos code dev workspace work .codex/worktrees)
+  local c_nm=0 c_next=0 c_on=0 c_tb=0 c_sk=0 c_nx=0 c_pc=0 c_pt=0
+  local now_epoch
+  now_epoch=$(date +%s)
+
+  local dir_name
+  for dir_name in "${search_dirs[@]}"; do
+    local search_path="${HOME}/${dir_name}"
+    [[ -d "$search_path" ]] || continue
+
+    local found_path
+    while IFS= read -r found_path; do
+      [[ -z "$found_path" ]] && continue
+
+      if devpurge_is_excluded "$found_path"; then
+        continue
+      fi
+
+      # Skip artifacts inside worktrees already marked for removal
+      local wt_root skip_wt=0
+      for wt_root in "${DEVPURGE_WT_ROOTS[@]+"${DEVPURGE_WT_ROOTS[@]}"}"; do
+        [[ -z "$wt_root" ]] && continue
+        if [[ "$found_path" == "$wt_root"/* ]]; then
+          skip_wt=1
+          break
+        fi
+      done
+      [[ "$skip_wt" -eq 1 ]] && continue
+
+      local size_kb
+      size_kb=$(_dp_size_kb "$found_path")
+      # Skip if less than 1MB
+      [[ -z "$size_kb" || "$size_kb" -lt 1024 ]] && continue
+
+      local target_name repo_name id desc
+      target_name=$(basename "$found_path")
+      repo_name=$(basename "$(dirname "$found_path")")
+      case "$target_name" in
+        node_modules)  c_nm=$((c_nm + 1));     id=$(printf "N%02d" "$c_nm");   desc="node_modules (${repo_name})" ;;
+        .next)         c_next=$((c_next + 1)); id=$(printf "X%02d" "$c_next"); desc=".next cache (${repo_name})" ;;
+        .open-next)    c_on=$((c_on + 1));     id=$(printf "ON%02d" "$c_on");  desc=".open-next build (${repo_name})" ;;
+        .turbo)        c_tb=$((c_tb + 1));     id=$(printf "TB%02d" "$c_tb");  desc=".turbo cache (${repo_name})" ;;
+        .svelte-kit)   c_sk=$((c_sk + 1));     id=$(printf "SK%02d" "$c_sk");  desc=".svelte-kit cache (${repo_name})" ;;
+        .nuxt)         c_nx=$((c_nx + 1));     id=$(printf "NX%02d" "$c_nx");  desc=".nuxt cache (${repo_name})" ;;
+        .parcel-cache) c_pc=$((c_pc + 1));     id=$(printf "PC%02d" "$c_pc");  desc=".parcel-cache (${repo_name})" ;;
+        .pytest_cache) c_pt=$((c_pt + 1));     id=$(printf "PT%02d" "$c_pt");  desc=".pytest_cache (${repo_name})" ;;
+        *) continue ;;
+      esac
+
+      local proj_mtime idle_days
+      proj_mtime=$(stat -f %m "$(dirname "$found_path")" 2>/dev/null || echo 0)
+      if [[ "$proj_mtime" -gt 0 ]]; then
+        idle_days=$(( (now_epoch - proj_mtime) / 86400 ))
+        if [[ "$idle_days" -ge 30 ]]; then
+          desc="${desc} - project idle ${idle_days}d"
+        fi
+      fi
+
+      _dp_add_result "$id" "$found_path" "project" "$desc" "$size_kb"
+
+      printf "\r  Scanning %s: %-6s  %s" "$target_name" "$(bytes_to_human $((size_kb * 1024)))" "$desc"
+    done < <(find "$search_path" -maxdepth 5 \
+      \( -name "node_modules" -o -name ".next" -o -name ".open-next" \
+         -o -name ".turbo" -o -name ".svelte-kit" -o -name ".nuxt" \
+         -o -name ".parcel-cache" -o -name ".pytest_cache" \) \
+      -type d -prune 2>/dev/null)
   done
   return 0
 }
@@ -320,6 +394,57 @@ _dp_scan_review_targets() {
     fi
   fi
 
+  # Unknown large directories under ~/.cache (50MB+): report-only so profiles
+  # or runtime state are never deleted blindly.
+  if [[ -d "${HOME}/.cache" ]]; then
+    local dot_covered=() dc_entry dc_path
+    for dc_entry in "${DEVPURGE_PATHS[@]}" "${DEVPURGE_REVIEW_PATHS[@]}"; do
+      IFS='|' read -r _ dc_path _ _ <<< "$dc_entry"
+      case "$dc_path" in
+        "${HOME}/.cache/"*) dot_covered+=("$dc_path") ;;
+      esac
+    done
+    local dc_min_kb="${DEVPURGE_REVIEW_DOTCACHE_MIN_KB:-51200}"
+    local dc_dir dc_kb
+    for dc_dir in "${HOME}/.cache"/*/; do
+      [[ -d "$dc_dir" && ! -L "${dc_dir%/}" ]] || continue
+      dc_dir="${dc_dir%/}"
+      devpurge_is_excluded "$dc_dir" && continue
+      _dp_is_covered "$dc_dir" "${dot_covered[@]+"${dot_covered[@]}"}" && continue
+      dc_kb=$(_dp_size_kb "$dc_dir")
+      [[ -z "$dc_kb" || "$dc_kb" -lt "$dc_min_kb" ]] && continue
+      RV_COUNT=$((RV_COUNT + 1))
+      _dp_add_result "$(printf "R%02d" "$RV_COUNT")" "$dc_dir" "review" \
+        "Uncovered ~/.cache dir: $(basename "$dc_dir")" "$dc_kb"
+    done
+  fi
+
+  # Oversized Application Support directories (5GB+): surface major app/project
+  # data debt without hardcoding project names or touching app data.
+  if [[ -d "${HOME}/Library/Application Support" ]]; then
+    local as_covered=("${HOME}/Library/Application Support/devpurge")
+    local as_entry as_path
+    for as_entry in "${DEVPURGE_PATHS[@]}" "${DEVPURGE_REVIEW_PATHS[@]}"; do
+      IFS='|' read -r _ as_path _ _ <<< "$as_entry"
+      case "$as_path" in
+        "${HOME}/Library/Application Support/"*) as_covered+=("$as_path") ;;
+      esac
+    done
+    local as_min_kb="${DEVPURGE_REVIEW_APPSUPPORT_MIN_KB:-5242880}"
+    local as_dir as_kb
+    for as_dir in "${HOME}/Library/Application Support"/*/; do
+      [[ -d "$as_dir" && ! -L "${as_dir%/}" ]] || continue
+      as_dir="${as_dir%/}"
+      devpurge_is_excluded "$as_dir" && continue
+      _dp_is_covered "$as_dir" "${as_covered[@]+"${as_covered[@]}"}" && continue
+      as_kb=$(_dp_size_kb "$as_dir")
+      [[ -z "$as_kb" || "$as_kb" -lt "$as_min_kb" ]] && continue
+      RV_COUNT=$((RV_COUNT + 1))
+      _dp_add_result "$(printf "R%02d" "$RV_COUNT")" "$as_dir" "review" \
+        "Large Application Support data: $(basename "$as_dir")" "$as_kb"
+    done
+  fi
+
   # Time Machine local snapshots (space is reclaimed by macOS on demand)
   local snap_count
   snap_count=$(tmutil listlocalsnapshots / 2>/dev/null | grep -c "com.apple.TimeMachine" || true)
@@ -392,11 +517,9 @@ devpurge_scan() {
     printf "\r%-80s\r" " "
   fi
 
-  # Scan project artifacts (node_modules, .next) in project directories
+  # Scan project build artifacts in project directories (single pruned pass)
   if [[ "$mode" != "ai" && "${DEVPURGE_SKIP_NODE_MODULES:-}" != "1" ]]; then
-    _dp_scan_project_dirs "node_modules" "N" "node_modules (%s)"
-    printf "\r%-80s\r" " "
-    _dp_scan_project_dirs ".next" "X" ".next cache (%s)"
+    _dp_scan_all_project_dirs
     printf "\r%-80s\r" " "
   fi
 

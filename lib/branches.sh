@@ -43,6 +43,42 @@ _dp_merged_branches() {
   done < <(git -C "$repo" for-each-ref refs/heads --format='%(refname:short)' --merged "$default_branch" 2>/dev/null)
 }
 
+# List local branches that are not --merged into default_branch, not checked out,
+# not protected/retained, and whose upstream tracking ref is [gone] (typical after
+# GitHub Squash & Merge + remote branch deletion). Report-only; never auto-deleted.
+_dp_gone_unmerged_branches() {
+  local repo="$1" default_branch="$2"
+
+  local checked_out
+  checked_out=$(git -C "$repo" worktree list --porcelain 2>/dev/null | awk '/^branch /{sub("refs/heads/",""); print $2}')
+
+  local merged_list
+  merged_list=$(git -C "$repo" for-each-ref refs/heads --format='%(refname:short)' --merged "$default_branch" 2>/dev/null)
+
+  local retained log_file
+  retained=$(
+    for log_file in "${DEVPURGE_LOG_DIR}"/removed-worktrees-*.tsv; do
+      [[ -f "$log_file" ]] || continue
+      awk -F '\t' -v repo="$repo" '$2 == repo {print $4}' "$log_file"
+    done
+  )
+
+  local line branch track
+  while IFS=$'\t' read -r branch track; do
+    [[ -z "$branch" ]] && continue
+    [[ "$track" == *"[gone]"* ]] || continue
+    case "$branch" in
+      main|master|develop|"$default_branch") continue ;;
+    esac
+    local skip=0 item
+    while IFS= read -r item; do
+      [[ -n "$item" && "$branch" == "$item" ]] && { skip=1; break; }
+    done <<< "${checked_out}"$'\n'"${merged_list}"$'\n'"${retained}"
+    [[ "$skip" -eq 1 ]] && continue
+    printf '%s\n' "$branch"
+  done < <(git -C "$repo" for-each-ref refs/heads --format=$'%(refname:short)\t%(upstream:track)' 2>/dev/null)
+}
+
 # Scan one repo for deletable merged branches; append a summary entry.
 # Args: $1 = repo path
 _dp_scan_repo_branches() {
@@ -52,12 +88,21 @@ _dp_scan_repo_branches() {
 
   local count
   count=$(_dp_merged_branches "$repo" "$default_branch" | grep -c . || true)
-  [[ -z "$count" || "$count" -eq 0 ]] && return 0
+  if [[ -n "$count" && "$count" -gt 0 ]]; then
+    BR_COUNT=$((BR_COUNT + 1))
+    local id
+    id=$(printf "G%02d" "$BR_COUNT")
+    SCAN_RESULTS+=("${id}|${repo}|branch|merged branches: ${count} ($(basename "$repo")) - restorable via log|-|0|branches:${default_branch}")
+  fi
 
-  BR_COUNT=$((BR_COUNT + 1))
-  local id
-  id=$(printf "G%02d" "$BR_COUNT")
-  SCAN_RESULTS+=("${id}|${repo}|branch|merged branches: ${count} ($(basename "$repo")) - restorable via log|-|0|branches:${default_branch}")
+  local gone_count
+  gone_count=$(_dp_gone_unmerged_branches "$repo" "$default_branch" | grep -c . || true)
+  if [[ -n "$gone_count" && "$gone_count" -gt 0 ]]; then
+    RV_COUNT=$((RV_COUNT + 1))
+    local rid
+    rid=$(printf "R%02d" "$RV_COUNT")
+    SCAN_RESULTS+=("${rid}|${repo}|review|stale branches ([gone] upstream, likely squash-merged): ${gone_count} ($(basename "$repo"))|-|0|")
+  fi
   return 0
 }
 

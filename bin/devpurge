@@ -171,9 +171,10 @@ SAFETY
   protect=SUBSTRING in ~/.devpurgerc.
 
 CONFIG (~/.devpurgerc)
-  exclude=~/path            # skip path and everything under it
-  worktree_age_days=7       # idle days before merged worktrees are deletable
-  worktree_auto=1           # allow worktree removal in unattended (-y) runs
+  exclude=~/path              # skip path and everything under it
+  worktree_age_days=7         # idle days before pushed worktrees are deletable
+  merged_worktree_age_days=N  # optional shorter idle days for merged worktrees
+  worktree_auto=1             # allow worktree removal in unattended (-y) runs
   protect=SUBSTRING         # never touch paths containing SUBSTRING
   quarantine_days=30        # grace period before quarantined items expire
   stale_days=90             # "not opened in N days" report threshold
