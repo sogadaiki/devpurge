@@ -51,7 +51,7 @@ _dp_default_branch() {
 _dp_ignored_unique() {
   local wt="$1" listing path found=""
   local generated_dirs='(^|/)(node_modules|\.next|\.open-next|\.svelte-kit|\.nuxt|\.vite|\.parcel-cache|\.expo|dist|build|out|\.wrangler|\.turbo|\.cache|coverage|__pycache__|\.venv|venv|\.pytest_cache|\.godot)(/|$)'
-  local generated_files='(^|/)(\.DS_Store|\.eslintcache|next-env\.d\.ts|\.refresh\.lock)$|\.log$|\.tsbuildinfo$'
+  local generated_files='(^|/)(\.DS_Store|\.eslintcache|next-env\.d\.ts|worker-configuration\.d\.ts|\.refresh\.lock)$|\.log$|\.tsbuildinfo$'
   listing=$(mktemp "${TMPDIR:-/tmp}/devpurge-ignored.XXXXXX") || { printf 'ignored-file scan failed'; return 0; }
   if ! git -C "$wt" ls-files -z --others -i --exclude-standard > "$listing" 2>/dev/null; then
     rm -f "$listing"
@@ -155,7 +155,9 @@ _dp_classify_worktree() {
   # Classification
   local state="" tier="" meta=""
 
-  if [[ "$locked" -eq 1 ]]; then
+  if devpurge_is_protected "$wt" || devpurge_is_protected "$repo"; then
+    state="protected path"
+  elif [[ "$locked" -eq 1 ]]; then
     state="locked"
   elif ! git -C "$wt" symbolic-ref --quiet HEAD >/dev/null 2>&1; then
     state="detached HEAD (review)"
@@ -215,9 +217,15 @@ _dp_classify_worktree() {
 
       if [[ -n "$merge_kind" ]]; then
         # Backed up + clean. Check idle age before calling it safe.
+        local req_age_sec="$max_age_sec" req_age_days="$DEVPURGE_WORKTREE_AGE_DAYS"
+        if [[ ( "$merge_kind" == "merged" || "$merge_kind" == "squash-merged" ) \
+              && -n "${DEVPURGE_MERGED_WORKTREE_AGE_DAYS:-}" ]]; then
+          req_age_days="$DEVPURGE_MERGED_WORKTREE_AGE_DAYS"
+          req_age_sec=$((req_age_days * 86400))
+        fi
         local head_epoch
         head_epoch=$(git -C "$wt" log -1 --format=%ct 2>/dev/null)
-        if [[ -n "$head_epoch" && $((now_epoch - head_epoch)) -ge "$max_age_sec" ]]; then
+        if [[ -n "$head_epoch" && $((now_epoch - head_epoch)) -ge "$req_age_sec" ]]; then
           local ignored_unique
           ignored_unique=$(_dp_ignored_unique "$wt")
           if [[ -n "$ignored_unique" ]]; then
@@ -225,7 +233,7 @@ _dp_classify_worktree() {
           else
             tier="worktree"
             meta="remove:${repo}"
-            state="${merge_kind}, clean, idle ${DEVPURGE_WORKTREE_AGE_DAYS}d+"
+            state="${merge_kind}, clean, idle ${req_age_days}d+"
           fi
         else
           state="${merge_kind} but recently active"

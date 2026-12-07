@@ -66,6 +66,9 @@ DEVPURGE_PATHS+=(
   "D39|${HOME}/Library/Application Support/Code/CachedData|dev|VS Code V8 bytecode cache"
   "D40|${HOME}/.android/cache|dev|Android build cache"
   "D41|${HOME}/Library/Application Support/Google/Chrome/component_crx_cache|dev|Chrome component update cache"
+  "D42|${HOME}/.cache/prisma|dev|Prisma engine cache"
+  "D43|${HOME}/.cache/fontconfig|dev|Fontconfig cache"
+  "D44|${HOME}/.cache/hyperframes|dev|HyperFrames render cache"
 )
 
 # ── Tier 3: Caution (--all to enable) ────────────────────────────────────────
@@ -112,6 +115,13 @@ DEVPURGE_REVIEW_PATHS=(
   "V14|${HOME}/.colima|review|Colima VM data (deleting destroys all containers)"
   "V15|${HOME}/.lima|review|Lima VM data (deleting destroys all VMs)"
   "V16|${HOME}/Library/Containers/com.utmapp.UTM/Data/Documents|review|UTM virtual machines (user-created VMs)"
+  "V17|${HOME}/.codex/thread_history_1.sqlite|review|Codex thread history DB (agent history)"
+  "V18|${HOME}/.codex/visualizations|review|Codex visualizations and render outputs"
+  "V19|${HOME}/.codex/generated_images|review|Codex generated images"
+  "V20|${HOME}/.gemini/antigravity|review|Antigravity agent artifacts and scratch"
+  "V21|${HOME}/.gemini/antigravity-ide|review|Antigravity IDE data"
+  "V22|${HOME}/.claude/file-history|review|Claude Code file edit history"
+  "V23|${HOME}/Library/Android|review|Android SDK and tools"
 )
 
 # ── Tier 4: System (sudo devpurge only) ─────────────────────────────────────
@@ -131,6 +141,8 @@ DEVPURGE_SYSTEM_PATHS=(
   "S13|/Library/Application Support/iWork '09|system|iWork '09 legacy data"
   "S14|/Library/Application Support/iLifeSlideshow|system|iLife slideshow legacy data"
   "S15|/System/Volumes/VM|review|Active macOS swap files (OS-managed; never purge)"
+  "S16|/private/var/folders|review|macOS per-user temporary caches (OS-managed; reboot shrinks)"
+  "S17|/Library/Application Support/Logic|review|Logic Pro sound library and support data (keep if used)"
 )
 
 # ── Whitelist: only these path prefixes are allowed for deletion ──────────────
@@ -190,6 +202,12 @@ devpurge_path_allowed() {
   case "$target" in
     "${HOME}/"*/node_modules) return 0 ;;
     "${HOME}/"*/.next) return 0 ;;
+    "${HOME}/"*/.open-next) return 0 ;;
+    "${HOME}/"*/.turbo) return 0 ;;
+    "${HOME}/"*/.svelte-kit) return 0 ;;
+    "${HOME}/"*/.nuxt) return 0 ;;
+    "${HOME}/"*/.parcel-cache) return 0 ;;
+    "${HOME}/"*/.pytest_cache) return 0 ;;
     "${HOME}/Library/Containers/"*/Data/Library/Caches) return 0 ;;
   esac
   # System paths allowed when running as root

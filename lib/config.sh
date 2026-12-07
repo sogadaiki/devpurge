@@ -7,8 +7,9 @@ DEVPURGE_EXCLUDES=()
 # Load config from ~/.devpurgerc
 # Supported keys (one per line, ~ expanded to $HOME):
 #   exclude=PATH             skip PATH (and everything under it)
-#   worktree_age_days=N      idle days before a merged worktree is deletable
-#   worktree_auto=1          allow worktree removal in unattended (-y) runs
+#   worktree_age_days=N         idle days before a worktree is deletable
+#   merged_worktree_age_days=N  idle days for merged/squash-merged clean worktrees
+#   worktree_auto=1             allow worktree removal in unattended (-y) runs
 #   protect=SUBSTRING        never delete/quarantine paths containing SUBSTRING
 #   quarantine_days=N        days quarantined items are held before expiry
 devpurge_load_rc() {
@@ -34,6 +35,13 @@ devpurge_load_rc() {
         case "$days" in
           ''|*[!0-9]*) ;;
           *) DEVPURGE_WORKTREE_AGE_DAYS="$days" ;;
+        esac
+        ;;
+      merged_worktree_age_days=*)
+        local mdays="${line#merged_worktree_age_days=}"
+        case "$mdays" in
+          ''|*[!0-9]*) ;;
+          *) DEVPURGE_MERGED_WORKTREE_AGE_DAYS="$mdays" ;;
         esac
         ;;
       worktree_auto=*)

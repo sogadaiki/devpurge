@@ -1012,6 +1012,155 @@ unset DEVPURGE_ARCHIVE_ROOT
 rm -rf "$archive_fixture"
 
 # ══════════════════════════════════════════════════════════════════════════════
+printf "\n=== test_expanded_purge_coverage ===\n\n"
+# ══════════════════════════════════════════════════════════════════════════════
+
+# 1. Read-only cache directory (dotslash 0555 pattern) can be deleted without
+# modifying symlink targets outside the cache.
+RO_TMP="${HOME}/Library/Caches/devpurge-test-ro-$$"
+RO_EXT=$(mktemp -d "${TMPDIR:-/tmp}/devpurge-ro-ext.XXXXXX")
+mkdir -p "${RO_TMP}/sub"
+printf 'keep\n' > "${RO_EXT}/outside.txt"
+chmod 0444 "${RO_EXT}/outside.txt"
+printf 'cached\n' > "${RO_TMP}/sub/bin"
+ln -s "${RO_EXT}/outside.txt" "${RO_TMP}/sub/link"
+chmod 0444 "${RO_TMP}/sub/bin"
+chmod 0555 "${RO_TMP}/sub"
+SCAN_RESULTS=("D99|${RO_TMP}|dev|Read-only cache fixture|4K|4096|")
+OPT_TRASH=0
+devpurge_cleanup all >/dev/null
+assert_exit_code "read-only cache dir (0555) is deleted cleanly" 1 test -e "$RO_TMP"
+assert_exit_code "external symlink target survives read-only cache cleanup" 0 test -f "${RO_EXT}/outside.txt"
+chmod 0644 "${RO_EXT}/outside.txt"
+rm -rf "$RO_EXT" "$RO_TMP"
+
+# 2. Modern project build caches are whitelisted; .wrangler stays blocked (may hold local D1).
+assert_exit_code "whitelist allows .open-next" 0 devpurge_path_allowed "${HOME}/Desktop/app/.open-next"
+assert_exit_code "whitelist allows .turbo" 0 devpurge_path_allowed "${HOME}/Desktop/app/.turbo"
+assert_exit_code "whitelist allows .pytest_cache" 0 devpurge_path_allowed "${HOME}/Desktop/app/.pytest_cache"
+assert_exit_code "whitelist keeps .wrangler blocked" 1 devpurge_path_allowed "${HOME}/Desktop/app/.wrangler"
+
+# 3. System review entries S16 (/private/var/folders) and S17 (Logic) stay blocked even as root.
+DEVPURGE_IS_ROOT=1
+assert_exit_code "/private/var/folders stays blocked even as root" 1 devpurge_path_allowed "/private/var/folders"
+assert_exit_code "/Library/Application Support/Logic stays blocked even as root" 1 devpurge_path_allowed "/Library/Application Support/Logic"
+DEVPURGE_IS_ROOT=0
+
+# 4. worker-configuration.d.ts is regenerable; merged_worktree_age_days shortens
+# only merged/squash-merged worktrees while keeping unmerged pushed worktrees at worktree_age_days.
+# Also verify [gone] upstream unmerged branches appear as review-only.
+EX_TMP="${HOME}/.devpurge-test-ex-$$"
+mkdir -p "${EX_TMP}/origin.git" "${EX_TMP}/repo"
+git init --bare -q "${EX_TMP}/origin.git"
+git -C "${EX_TMP}/repo" init -q -b main
+git -C "${EX_TMP}/repo" config user.email "test@example.com"
+git -C "${EX_TMP}/repo" config user.name "Test"
+git -C "${EX_TMP}/repo" remote add origin "${EX_TMP}/origin.git"
+printf 'worker-configuration.d.ts\n' > "${EX_TMP}/repo/.gitignore"
+dd if=/dev/zero of="${EX_TMP}/repo/base.bin" bs=1024 count=1200 2>/dev/null
+git -C "${EX_TMP}/repo" add -A
+git -C "${EX_TMP}/repo" commit -q -m "init"
+git -C "${EX_TMP}/repo" push -q -u origin main
+
+# Merged worktree committed 2 days ago with ignored worker-configuration.d.ts
+two_days_ago=$(($(date +%s) - 2 * 86400))
+git -C "${EX_TMP}/repo" worktree add -q -b feat/merged-2d "${EX_TMP}/wt-merged-2d" main
+printf 'hello\n' > "${EX_TMP}/wt-merged-2d/m.txt"
+git -C "${EX_TMP}/wt-merged-2d" add m.txt
+GIT_AUTHOR_DATE="@${two_days_ago} +0000" GIT_COMMITTER_DATE="@${two_days_ago} +0000" \
+  git -C "${EX_TMP}/wt-merged-2d" commit -q -m "merged work"
+git -C "${EX_TMP}/repo" merge -q --ff-only feat/merged-2d
+git -C "${EX_TMP}/repo" push -q origin main
+printf '// generated\n' > "${EX_TMP}/wt-merged-2d/worker-configuration.d.ts"
+
+# Unmerged pushed worktree also 2 days ago
+git -C "${EX_TMP}/repo" worktree add -q -b feat/pushed-2d "${EX_TMP}/wt-pushed-2d" main
+printf 'wip\n' > "${EX_TMP}/wt-pushed-2d/p.txt"
+git -C "${EX_TMP}/wt-pushed-2d" add p.txt
+GIT_AUTHOR_DATE="@${two_days_ago} +0000" GIT_COMMITTER_DATE="@${two_days_ago} +0000" \
+  git -C "${EX_TMP}/wt-pushed-2d" commit -q -m "pushed work"
+git -C "${EX_TMP}/wt-pushed-2d" push -q -u origin feat/pushed-2d
+
+# Squash-merged / [gone] upstream branch (not checked out)
+git -C "${EX_TMP}/repo" checkout -q -b feat/gone-squash main
+printf 'sq\n' > "${EX_TMP}/repo/sq.txt"
+git -C "${EX_TMP}/repo" add sq.txt
+git -C "${EX_TMP}/repo" commit -q -m "squash candidate"
+git -C "${EX_TMP}/repo" push -q -u origin feat/gone-squash
+git -C "${EX_TMP}/repo" checkout -q main
+git -C "${EX_TMP}/repo" push -q origin --delete feat/gone-squash
+git -C "${EX_TMP}/repo" fetch -q --prune origin
+
+assert_eq "worker-configuration.d.ts is ignored as regenerable" "" "$(_dp_ignored_unique "${EX_TMP}/wt-merged-2d")"
+
+DEVPURGE_WORKTREE_AGE_DAYS=7
+DEVPURGE_MERGED_WORKTREE_AGE_DAYS=1
+SCAN_RESULTS=(); WT_COUNT=0; RV_COUNT=0; BR_COUNT=0; DEVPURGE_WT_ROOTS=()
+SCAN_TOTAL_BYTES=0; SCAN_REVIEW_BYTES=0
+_dp_scan_repo_worktrees "${EX_TMP}/repo"
+_dp_scan_repo_branches "${EX_TMP}/repo"
+ex_out=$(printf '%s\n' "${SCAN_RESULTS[@]+"${SCAN_RESULTS[@]}"}")
+assert_eq "merged 2d worktree is removable with merged_worktree_age_days=1" "1" \
+  "$(printf '%s\n' "$ex_out" | grep -c '|worktree|worktree: wt-merged-2d ' || true)"
+assert_eq "unmerged pushed 2d worktree stays review (requires worktree_age_days=7)" "1" \
+  "$(printf '%s\n' "$ex_out" | grep -c '|review|worktree: wt-pushed-2d (unmerged, pushed but recently active)' || true)"
+assert_eq "[gone] unmerged branch is surfaced in review" "1" \
+  "$(printf '%s\n' "$ex_out" | grep -c '|review|stale branches (\[gone\] upstream, likely squash-merged): 1 ' || true)"
+
+# Protected worktree stays review-only during scan (never listed as deletable)
+DEVPURGE_PROTECT_PATTERNS+=("wt-merged-2d")
+SCAN_RESULTS=(); WT_COUNT=0; RV_COUNT=0; DEVPURGE_WT_ROOTS=()
+SCAN_TOTAL_BYTES=0; SCAN_REVIEW_BYTES=0
+_dp_scan_repo_worktrees "${EX_TMP}/repo"
+prot_out=$(printf '%s\n' "${SCAN_RESULTS[@]+"${SCAN_RESULTS[@]}"}")
+assert_eq "protected worktree is classified as review (protected path)" "1" \
+  "$(printf '%s\n' "$prot_out" | grep -c '|review|worktree: wt-merged-2d (protected path)' || true)"
+unset 'DEVPURGE_PROTECT_PATTERNS[${#DEVPURGE_PROTECT_PATTERNS[@]}-1]'
+unset DEVPURGE_MERGED_WORKTREE_AGE_DAYS
+rm -rf "$EX_TMP"
+
+# 5. Unknown ~/.cache dir and oversized Application Support dir are reported in review only.
+RV_DOT="${HOME}/.cache/devpurge-unknown-test-$$"
+RV_AS="${HOME}/Library/Application Support/DevpurgeBigAppTest-$$"
+mkdir -p "$RV_DOT" "$RV_AS"
+dd if=/dev/zero of="${RV_DOT}/blob.bin" bs=1024 count=64 2>/dev/null
+dd if=/dev/zero of="${RV_AS}/blob.bin" bs=1024 count=64 2>/dev/null
+DEVPURGE_REVIEW_DOTCACHE_MIN_KB=32
+DEVPURGE_REVIEW_APPSUPPORT_MIN_KB=32
+SCAN_RESULTS=(); RV_COUNT=0; SCAN_REVIEW_BYTES=0
+_dp_scan_review_targets
+rv_out=$(printf '%s\n' "${SCAN_RESULTS[@]+"${SCAN_RESULTS[@]}"}")
+assert_eq "uncovered ~/.cache dir is reported in review" "1" \
+  "$(printf '%s\n' "$rv_out" | grep -c "|${RV_DOT}|review|Uncovered ~/.cache dir:" || true)"
+assert_eq "large Application Support dir is reported in review" "1" \
+  "$(printf '%s\n' "$rv_out" | grep -c "|${RV_AS}|review|Large Application Support data:" || true)"
+devpurge_cleanup all >/dev/null
+assert_exit_code "uncovered ~/.cache review item is never deleted" 0 test -f "${RV_DOT}/blob.bin"
+assert_exit_code "large Application Support review item is never deleted" 0 test -f "${RV_AS}/blob.bin"
+unset DEVPURGE_REVIEW_DOTCACHE_MIN_KB DEVPURGE_REVIEW_APPSUPPORT_MIN_KB
+rm -rf "$RV_DOT" "$RV_AS"
+
+# 6. Single-pass project scanner finds .open-next and .turbo under .codex/worktrees
+# without double-counting nested node_modules inside .next.
+SP_ROOT="${HOME}/.codex/worktrees/devpurge-sp-$$"
+mkdir -p "${SP_ROOT}/app/.next/standalone/node_modules" "${SP_ROOT}/app/.open-next" "${SP_ROOT}/app/.turbo"
+dd if=/dev/zero of="${SP_ROOT}/app/.next/standalone/node_modules/a.bin" bs=1024 count=1200 2>/dev/null
+dd if=/dev/zero of="${SP_ROOT}/app/.open-next/b.bin" bs=1024 count=1200 2>/dev/null
+dd if=/dev/zero of="${SP_ROOT}/app/.turbo/c.bin" bs=1024 count=1200 2>/dev/null
+SCAN_RESULTS=(); SCAN_TOTAL_BYTES=0; SCAN_REVIEW_BYTES=0; DEVPURGE_WT_ROOTS=()
+_dp_scan_all_project_dirs >/dev/null
+sp_out=$(printf '%s\n' "${SCAN_RESULTS[@]+"${SCAN_RESULTS[@]}"}")
+assert_eq "single-pass finds .next under .codex/worktrees" "1" \
+  "$(printf '%s\n' "$sp_out" | grep -c "|${SP_ROOT}/app/.next|project|" || true)"
+assert_eq "single-pass does not double-count .next/standalone/node_modules" "0" \
+  "$(printf '%s\n' "$sp_out" | grep -c "|${SP_ROOT}/app/.next/standalone/node_modules|" || true)"
+assert_eq "single-pass finds .open-next under .codex/worktrees" "1" \
+  "$(printf '%s\n' "$sp_out" | grep -c "|${SP_ROOT}/app/.open-next|project|" || true)"
+assert_eq "single-pass finds .turbo under .codex/worktrees" "1" \
+  "$(printf '%s\n' "$sp_out" | grep -c "|${SP_ROOT}/app/.turbo|project|" || true)"
+rm -rf "$SP_ROOT"
+
+# ══════════════════════════════════════════════════════════════════════════════
 printf "\n=== Results ===\n\n"
 # ══════════════════════════════════════════════════════════════════════════════
 
