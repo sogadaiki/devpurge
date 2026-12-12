@@ -88,45 +88,15 @@ _dp_git_main_repo() {
   dirname "$common"
 }
 
-# Check whether any dependency symlink (node_modules, .venv, venv) in the main
-# repo or its other registered worktrees resolves into $2 ($target). Follows
-# chained symlinks via `cd -P`. Prints the first referring symlink path if found.
+# Ignore links inside the candidate itself, but include files linked from
+# sibling checkouts and nested build projects. Incomplete checks must hold.
 _dp_find_symlink_referent() {
-  local repo="$1" target="$2" target_phys
-  [[ -d "$repo" && -d "$target" ]] || return 0
-  target_phys=$(cd -P "$target" 2>/dev/null && pwd -P) || return 0
-
-  local wt_dirs=() line wt_path
-  while IFS= read -r line; do
-    case "$line" in
-      worktree\ *)
-        wt_path="${line#worktree }"
-        [[ -d "$wt_path" ]] && wt_dirs+=("$wt_path")
-        ;;
-    esac
-  done < <(git -C "$repo" worktree list --porcelain 2>/dev/null)
-  if [[ ${#wt_dirs[@]} -eq 0 ]]; then
-    wt_dirs=("$repo")
+  local ref
+  if ! ref=$(_dp_storage_guard link "$1" "$2"); then
+    printf '%s' "unknown/incomplete"
+  else
+    printf '%s' "$ref"
   fi
-
-  local wt_dir wt_phys link link_phys
-  for wt_dir in "${wt_dirs[@]}"; do
-    wt_phys=$(cd -P "$wt_dir" 2>/dev/null && pwd -P) || continue
-    # Ignore symlinks living inside the target itself
-    if [[ "$wt_phys" == "$target_phys" || "$wt_phys" == "$target_phys"/* ]]; then
-      continue
-    fi
-    while IFS= read -r link; do
-      [[ -n "$link" && -L "$link" ]] || continue
-      link_phys=$(cd -P "$link" 2>/dev/null && pwd -P) || continue
-      if [[ "$link_phys" == "$target_phys" || "$link_phys" == "$target_phys"/* ]]; then
-        printf '%s' "$link"
-        return 0
-      fi
-    done < <(find "$wt_dir" -maxdepth 2 \( -name .git -o -name build -o -name dist \) -prune -o \
-      \( -name node_modules -o -name .venv -o -name venv \) -type l -print 2>/dev/null)
-  done
-  return 0
 }
 
 # Scan one main repo's worktrees. Appends to SCAN_RESULTS.
@@ -159,7 +129,7 @@ _dp_scan_repo_worktrees() {
   done < <(git -C "$repo" worktree list --porcelain 2>/dev/null; printf '\n')
 
   # One prune entry per repo covers all stale records
-  if [[ "$has_prunable" -eq 1 ]]; then
+  if [[ "$has_prunable" -eq 1 && "${OPT_FREE_BYTES:-0}" -eq 0 ]]; then
     WT_COUNT=$((WT_COUNT + 1))
     local id
     id=$(printf "W%02d" "$WT_COUNT")
@@ -188,7 +158,8 @@ _dp_classify_worktree() {
     *) return 0 ;;
   esac
 
-  if devpurge_is_excluded "$wt"; then
+  if devpurge_is_excluded "$wt" || _dp_contains_exclusion "$wt" ||
+     [[ "$wt" == "${DEVPURGE_QUARANTINE_DIR:-$HOME/Library/Application Support/devpurge/quarantine}/"* ]]; then
     return 0
   fi
 
@@ -284,8 +255,12 @@ _dp_classify_worktree() {
           else
             local sym_ref
             sym_ref=$(_dp_find_symlink_referent "$repo" "$wt")
-            if [[ -n "$sym_ref" ]]; then
+            if [[ "$sym_ref" == "unknown/incomplete" ]]; then
+              state="${merge_kind} but link check incomplete"
+            elif [[ -n "$sym_ref" ]]; then
               state="${merge_kind} but referenced by symlink ($(basename "$(dirname "$sym_ref")"))"
+            elif ! _dp_storage_guard idle "$wt"; then
+              state="${merge_kind} but in use or activity unknown"
             else
               tier="worktree"
               meta="remove:${repo}"
@@ -297,6 +272,15 @@ _dp_classify_worktree() {
         fi
       fi
     fi
+  fi
+
+  # Goal mode uses the existing worktree opt-in and only a clean, attached
+  # checkout whose exact HEAD is already in the default branch. This is also
+  # run by _dp_worktree_removal_ready immediately before Git removes it.
+  if [[ "${OPT_FREE_BYTES:-0}" -gt 0 ]]; then
+    [[ "${DEVPURGE_WORKTREE_AUTO:-0}" == 1 && "$tier" == worktree && "$meta" == remove:* ]] || return 0
+    git -C "$wt" merge-base --is-ancestor HEAD "$default_branch" 2>/dev/null || return 0
+    git -C "$wt" symbolic-ref -q HEAD >/dev/null 2>&1 || return 0
   fi
 
   if [[ -n "$tier" ]]; then

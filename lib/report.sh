@@ -13,8 +13,17 @@ _dp_json_escape() {
 
 # Machine-readable scan output for scripting (--json)
 devpurge_report_json() {
-  printf '{\n  "version": "%s",\n  "total_reclaimable_bytes": %s,\n  "review_bytes": %s,\n  "items": [\n' \
-    "$DEVPURGE_VERSION" "$SCAN_TOTAL_BYTES" "$SCAN_REVIEW_BYTES"
+  local free="${1:-}" goal="${OPT_FREE_BYTES:-0}" shortfall=null
+  [[ -n "$free" ]] || free=$(_dp_free_bytes) || free=null
+  if [[ "$goal" -gt 0 && "$free" != null ]]; then
+    shortfall=$((goal - free))
+    [[ "$shortfall" -ge 0 ]] || shortfall=0
+  fi
+  [[ "$goal" -gt 0 ]] || goal=null
+  printf '{\n  "version": "%s",\n  "free_bytes": %s,\n  "goal_bytes": %s,\n  "shortfall_bytes": %s,\n' \
+    "$DEVPURGE_VERSION" "$free" "$goal" "$shortfall"
+  printf '  "total_reclaimable_bytes": %s,\n  "review_bytes": %s,\n  "items": [\n' \
+    "$SCAN_TOTAL_BYTES" "$SCAN_REVIEW_BYTES"
 
   local first=1
   local entry
@@ -39,8 +48,9 @@ devpurge_report_json() {
 }
 
 devpurge_report() {
-  if [[ ${#SCAN_RESULTS[@]} -eq 0 ]]; then
-    dp_success "No significant caches found. Your system is clean!"
+  _dp_print_headroom "$(_dp_free_bytes || true)"
+  if [[ ${#SCAN_RESULTS[@]} -eq 0 || ( "${OPT_FREE_BYTES:-0}" -gt 0 && "$SCAN_TOTAL_BYTES" -eq 0 ) ]]; then
+    dp_dim "  No eligible items found."
     return 1
   fi
 
@@ -50,8 +60,7 @@ devpurge_report() {
   printf "\n"
 
   # Header
-  printf "  ${CLR_DIM}%-4s  %-8s  %-8s  %-35s${CLR_RESET}\n" "#" "Tier" "Size" "Description"
-  printf "  ${CLR_DIM}%-4s  %-8s  %-8s  %-35s${CLR_RESET}\n" "──" "────────" "────────" "───────────────────────────────────"
+  printf "  ${CLR_DIM}%-10s  %-18s  %-9s  %s${CLR_RESET}\n" "#" "Tier" "Size" "Description"
 
   local ai_bytes=0
   local dev_bytes=0
@@ -88,7 +97,7 @@ devpurge_report() {
     local tier_display
     tier_display=$(tier_label "$tier")
 
-    printf "  %-4s  %-18s  ${CLR_BOLD}%-8s${CLR_RESET}  %s\n" \
+    printf "  %-10s  %-18s  ${CLR_BOLD}%-9s${CLR_RESET}  %s\n" \
       "$id" "$tier_display" "$size_human" "$desc"
   done
 
@@ -119,7 +128,7 @@ devpurge_report() {
   fi
 
   printf "\n"
-  dp_bold "  Total reclaimable: $(bytes_to_human $SCAN_TOTAL_BYTES)"
+  dp_bold "  Candidate size $(_dp_gb "$SCAN_TOTAL_BYTES")"
   printf "\n"
 
   # ── Review section: reported, never deleted ────────────────────────────────

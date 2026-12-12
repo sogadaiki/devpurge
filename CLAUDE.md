@@ -35,6 +35,8 @@ macOS向けキャッシュ削除CLIツール。
 
 ## Key Design Decisions
 
+- `--free-to GB` は実空きを再計測し、目標達成で停止。対象はGradleの検証済み変換結果と、既存opt-inかつHEAD統合済み・クリーンな作業コピー。通常清掃でも候補量と実空き増減を分ける。`lib/storage_guard.py` は読取専用で使用状況と、同一リポジトリ内のbuild配下を含む外部からのファイル・ディレクトリ参照を確認。検証不能なら保持する。
+
 - **スキャン結果は7フィールド**: `ID|PATH|TIER|DESC|SIZE_HUMAN|SIZE_BYTES|META`（METAはworktreeの `remove:<repo>` / `prune:<repo>`）
 - **review tierは構造的に削除不可**（cleanup冒頭でtier判定して拒否。Downloads・セッション履歴・未push/dirty/一点物ありworktree等）
 - **Chrome DevTools MCPの保存領域は保持**: `~/.cache/chrome-devtools-mcp` はブラウザのプロファイル・ログイン状態を含むためreview。古いdev分類の行でもホワイトリストで親・子パスを拒否する。

@@ -28,6 +28,38 @@ fi
 
 DEVPURGE_VERSION="0.9.1"
 
+_dp_storage_guard() {
+  python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/storage_guard.py" "$@" 2>/dev/null
+}
+
+# Sample the filesystem containing HOME. A failed probe is never zero free space.
+_dp_free_bytes() {
+  local sample
+  sample=$(LC_ALL=C df -kP "$HOME" 2>/dev/null) || return 1
+  printf '%s\n' "$sample" | LC_ALL=C awk '
+    NR == 2 && $2 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+%$/ { kb = $4; valid = 1 }
+    END { if (!valid || NR != 2) exit 1; printf "%.0f", kb * 1024 }'
+}
+
+_dp_gb() {
+  LC_ALL=C awk -v n="$1" 'BEGIN {printf "%.2f GB", n / 1000000000}'
+}
+
+_dp_print_headroom() {
+  local free="${1:-}" target="${OPT_FREE_BYTES:-0}" remaining
+  if [[ -z "$free" ]]; then
+    dp_warn "  Disk free unavailable"
+    return 0
+  fi
+  if [[ "$target" -gt 0 ]]; then
+    remaining=$((target - free))
+    [[ "$remaining" -ge 0 ]] || remaining=0
+    dp_bold "  Disk free $(_dp_gb "$free")  ·  Goal $(_dp_gb "$target")  ·  Shortfall $(_dp_gb "$remaining")"
+  else
+    dp_bold "  Disk free $(_dp_gb "$free")"
+  fi
+}
+
 # ── Print helpers ─────────────────────────────────────────────────────────────
 dp_info() {
   printf "${CLR_CYAN}%s${CLR_RESET}\n" "$*"

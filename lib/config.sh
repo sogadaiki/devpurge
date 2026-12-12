@@ -85,6 +85,15 @@ devpurge_load_rc() {
   done < "$rc_file"
 }
 
+# A parent directory cannot be removed as a unit if it contains a retained path.
+_dp_contains_exclusion() {
+  local item
+  for item in "${DEVPURGE_EXCLUDES[@]+"${DEVPURGE_EXCLUDES[@]}"}" "${DEVPURGE_ARCHIVE_ROOT:-}"; do
+    [[ "$item" != "$1"/* ]] || return 0
+  done
+  return 1
+}
+
 # Check if a path should be excluded (exact match or anything under it)
 # Returns 0 if excluded (should skip), 1 if not excluded
 devpurge_is_archive_path() {

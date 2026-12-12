@@ -25,6 +25,9 @@ jobs:
       - name: Run tests
         run: bash test/run_tests.sh
 
+      - name: Verify free space goals and storage guards
+        run: python3 -B test/test_headroom.py
+
       - name: Verify weekly report fallback
         run: python3 test/test_triage_report.py
 
