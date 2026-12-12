@@ -97,6 +97,7 @@ OPT_AI_ONLY=0
 OPT_TRASH=0
 OPT_JSON=0
 OPT_DISCOVER=0
+OPT_FREE_BYTES=0
 
 # ── Parse arguments ──────────────────────────────────────────────────────────
 show_help() {
@@ -133,6 +134,8 @@ OPTIONS
   -y, --yes           Skip confirmation prompt
   -s, --share         Generate share text after cleanup
       --exclude P     Exclude path and everything under it (repeatable)
+      --free-to GB    Stop at this much free space (whole decimal GB).
+                      Only Gradle transforms and opted-in clean merged worktrees.
       --ai-only       Scan AI-era caches only (Claude, Cursor, uv, etc.)
       --trash         Move to ~/.Trash instead of deleting (recoverable)
       --json          Print scan results as JSON and exit (implies dry run)
@@ -145,6 +148,7 @@ OPTIONS
 EXAMPLES
   devpurge                  # Scan & clean dev caches (interactive)
   devpurge -n               # Dry run - just show what's there
+  devpurge --free-to 200 -n # Check the shortfall and eligible candidates
   devpurge -y -s            # Auto-confirm + share results
   devpurge --ai-only -n     # Check AI tool caches only
   devpurge -a               # Include Notion/Discord/Slack caches
@@ -249,6 +253,14 @@ while [[ $# -gt 0 ]]; do
     -a|--all)       OPT_ALL=1; shift ;;
     -y|--yes)       OPT_YES=1; shift ;;
     -s|--share)     OPT_SHARE=1; shift ;;
+    --free-to)
+      if [[ ! "${2:-}" =~ ^[1-9][0-9]{0,6}$ || "$OPT_FREE_BYTES" -ne 0 ]]; then
+        dp_error "--free-to expects one positive whole number of GB (up to 9999999)"
+        exit 1
+      fi
+      OPT_FREE_BYTES=$(( $2 * 1000000000 ))
+      shift 2
+      ;;
     --exclude)
       if [[ -z "${2:-}" ]]; then
         dp_error "--exclude requires a path argument"
@@ -288,6 +300,28 @@ devpurge_load_rc
 if [[ "$(uname)" != "Darwin" ]]; then
   dp_error "devpurge is designed for macOS only."
   exit 1
+fi
+
+if [[ "$OPT_FREE_BYTES" -gt 0 ]]; then
+  if [[ $((OPT_DISCOVER + OPT_ALL + OPT_TRASH + OPT_AI_ONLY + DEVPURGE_IS_ROOT)) -gt 0 ]]; then
+    dp_error "--free-to cannot be combined with sudo, --discover, --all, --trash or --ai-only"
+    exit 1
+  fi
+  # A space goal never runs side effects outside the per-item stop check.
+  export DEVPURGE_SKIP_ARCHIVE=1 DEVPURGE_SKIP_BUILD_CARE=1 DEVPURGE_SKIP_BRANCHES=1
+  if ! free_now=$(_dp_free_bytes); then
+    dp_error "Cannot measure disk space. Nothing was deleted."
+    exit 1
+  fi
+  if [[ "$free_now" -ge "$OPT_FREE_BYTES" ]]; then
+    if [[ "$OPT_JSON" -eq 1 ]]; then
+      devpurge_report_json "$free_now"
+    else
+      _dp_print_headroom "$free_now"
+      dp_success "  Goal met. Nothing was deleted."
+    fi
+    exit 0
+  fi
 fi
 
 # ── Discover mode: read-only disk overview, then exit ────────────────────────
@@ -347,12 +381,13 @@ devpurge_scan "$scan_mode"
 
 # ── Phase 2: Report ──────────────────────────────────────────────────────────
 if ! devpurge_report; then
+  if [[ "$OPT_FREE_BYTES" -gt 0 && "$OPT_DRY_RUN" -eq 0 ]]; then exit 2; fi
   exit 0
 fi
 
 # ── Dry run: stop here ───────────────────────────────────────────────────────
 if [[ $OPT_DRY_RUN -eq 1 ]]; then
-  devpurge_quarantine_expire dry
+  if [[ "$OPT_FREE_BYTES" -eq 0 ]]; then devpurge_quarantine_expire dry; fi
   dp_dim "  Dry run mode - nothing was deleted."
   dp_dim "  Run without -n to clean up."
   printf "\n"
@@ -399,8 +434,12 @@ fi
 
 # ── Phase 4: Execute ─────────────────────────────────────────────────────────
 devpurge_cleanup "$selection"
-devpurge_quarantine_expire
+if [[ "$OPT_FREE_BYTES" -eq 0 ]]; then devpurge_quarantine_expire; fi
 devpurge_cleanup_summary
+if [[ "$OPT_FREE_BYTES" -gt 0 ]]; then
+  if [[ -z "$CLEANUP_FREE_AFTER" || "$CLEANUP_ERRORS" -gt 0 ]]; then exit 1; fi
+  if [[ "$CLEANUP_FREE_AFTER" -lt "$OPT_FREE_BYTES" ]]; then exit 2; fi
+fi
 
 # ── Phase 5: Share ───────────────────────────────────────────────────────────
 if [[ $OPT_SHARE -eq 1 && $CLEANUP_DELETED -gt 0 ]]; then

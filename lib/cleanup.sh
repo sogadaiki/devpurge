@@ -117,6 +117,11 @@ _dp_remove_worktree() {
 #        or comma-separated IDs like "A01,A04,D02"
 devpurge_cleanup() {
   local selection="$1"
+  local free_now home_device item_device
+  CLEANUP_FREE_BEFORE=$(_dp_free_bytes) || CLEANUP_FREE_BEFORE=""
+  if [[ "${OPT_FREE_BYTES:-0}" -gt 0 ]]; then
+    home_device=$(stat -f %d "$HOME" 2>/dev/null) || home_device=""
+  fi
   CLEANUP_FREED_BYTES=0
   CLEANUP_DELETED=0
   CLEANUP_SKIPPED=0
@@ -141,8 +146,27 @@ devpurge_cleanup() {
 
     # Check if this ID is selected
     if [[ "$selection" != "all" ]]; then
-      if ! echo ",$selection," | grep -q ",$id,"; then
+      if [[ ",$selection," != *",$id,"* ]]; then
         CLEANUP_LOG+=("${id}|SKIP|0|${desc}|Not selected")
+        CLEANUP_SKIPPED=$((CLEANUP_SKIPPED + 1))
+        continue
+      fi
+    fi
+
+    if [[ "${OPT_FREE_BYTES:-0}" -gt 0 ]]; then
+      if [[ -z "$CLEANUP_FREE_BEFORE" ]] || ! free_now=$(_dp_free_bytes); then
+        dp_error "  Disk free unavailable. Stopping cleanup."
+        CLEANUP_ERRORS=$((CLEANUP_ERRORS + 1))
+        break
+      fi
+      [[ "$free_now" -lt "$OPT_FREE_BYTES" ]] || break
+      case "$tier:$meta:$path" in
+        dev::"$HOME"/.gradle/caches/*/transforms) ;;
+        worktree:remove:*) [[ "${DEVPURGE_WORKTREE_AUTO:-0}" == 1 ]] || continue ;;
+        *) continue ;;
+      esac
+      item_device=$(stat -f %d "$path" 2>/dev/null) || item_device=""
+      if [[ -z "$home_device" || "$home_device" != "$item_device" ]]; then
         CLEANUP_SKIPPED=$((CLEANUP_SKIPPED + 1))
         continue
       fi
@@ -336,6 +360,19 @@ devpurge_cleanup() {
       fi
     fi
 
+    if _dp_contains_exclusion "$path" || ! _dp_cache_idle "$phys_path"; then
+      CLEANUP_LOG+=("${id}|SKIP|0|${desc}|Cache in use, updating or activity unknown")
+      CLEANUP_SKIPPED=$((CLEANUP_SKIPPED + 1))
+      continue
+    fi
+    if [[ "$path" == "$HOME/.gradle/caches/"* || "$phys_path" == "$HOME/.gradle/caches/"* ]]; then
+      if [[ "$path" != "$phys_path" ]] || ! _dp_gradle_ready "$path"; then
+        CLEANUP_LOG+=("${id}|SKIP|0|${desc}|Gradle active or rebuild not verified")
+        CLEANUP_SKIPPED=$((CLEANUP_SKIPPED + 1))
+        continue
+      fi
+    fi
+
     # Guard shared dependency dirs: skip if another worktree/main repo symlinks here
     if [[ "$tier" == "project" && "$(basename "$path")" == "node_modules" ]] \
        && declare -F _dp_find_symlink_referent >/dev/null; then
@@ -376,6 +413,8 @@ devpurge_cleanup() {
 
 # Print cleanup summary
 devpurge_cleanup_summary() {
+  local delta sign=""
+  CLEANUP_FREE_AFTER=$(_dp_free_bytes) || CLEANUP_FREE_AFTER=""
   printf "\n"
   dp_dim "  ─────────────────────────────────────────────────────────────────"
   dp_bold "  Cleanup complete"
@@ -384,7 +423,13 @@ devpurge_cleanup_summary() {
     dp_success "  Moved to Trash: $(bytes_to_human $CLEANUP_FREED_BYTES)"
     dp_dim "  (space is freed when you empty the Trash: ${CLEANUP_TRASH_DIR:-~/.Trash})"
   else
-    dp_success "  Freed:   $(bytes_to_human $CLEANUP_FREED_BYTES)"
+    dp_success "  Removed (scan size) $(_dp_gb "$CLEANUP_FREED_BYTES")"
+  fi
+  _dp_print_headroom "$CLEANUP_FREE_AFTER"
+  if [[ -n "${CLEANUP_FREE_BEFORE:-}" && -n "$CLEANUP_FREE_AFTER" ]]; then
+    delta=$((CLEANUP_FREE_AFTER - CLEANUP_FREE_BEFORE))
+    [[ "$delta" -le 0 ]] || sign="+"
+    dp_dim "  Disk free change ${sign}$(_dp_gb "$delta") (all activity on this volume)"
   fi
   printf "  Deleted: %d items\n" "$CLEANUP_DELETED"
 
@@ -394,13 +439,6 @@ devpurge_cleanup_summary() {
 
   if [[ $CLEANUP_ERRORS -gt 0 ]]; then
     dp_warn "  Errors:  $CLEANUP_ERRORS items (permission denied or blocked)"
-  fi
-
-  # APFS local snapshots pin deleted blocks until they rotate (~24h);
-  # df won't show the space immediately and that's expected
-  if [[ $CLEANUP_FREED_BYTES -gt 1073741824 ]]; then
-    dp_dim "  Note: freed space may appear in Finder/df over the next ~24h"
-    dp_dim "  (APFS local snapshots release deleted blocks as they rotate)"
   fi
 
   printf "\n"

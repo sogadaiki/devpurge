@@ -32,7 +32,7 @@ DEVPURGE_PATHS+=(
   "D05|${HOME}/Library/Caches/com.microsoft.VSCode.ShipIt|dev|VS Code update cache"
   "D06|${HOME}/Library/Caches/pip|dev|pip cache"
   "D07|${HOME}/.cargo/registry/cache|dev|Cargo registry cache"
-  "D08|${HOME}/.gradle/caches|dev|Gradle build cache"
+  "D08|${HOME}/.gradle/caches/modules-2|review|Gradle dependencies (kept for rebuilding transforms)"
   "D09|${HOME}/.m2/repository|dev|Maven local repository"
   "D10|${HOME}/Library/Developer/Xcode/DerivedData|dev|Xcode DerivedData"
   "D11|${HOME}/Library/Developer/CoreSimulator/Devices|review|iOS Simulator devices (app data and test state)"
@@ -189,6 +189,9 @@ devpurge_path_allowed() {
   # Deny stale/misclassified rows even though the broader .cache prefix is allowed.
   case "$target" in
     "${HOME}/.cache/chrome-devtools-mcp"|"${HOME}/.cache/chrome-devtools-mcp/"*) return 1 ;;
+    "${HOME}/.gradle"|"${HOME}/.gradle/caches") return 1 ;;
+    "${HOME}/.gradle/caches/"*/transforms) ;; # full layout is rechecked in cleanup
+    "${HOME}/.gradle/caches/"*) return 1 ;;
   esac
   local prefix
   for prefix in "${DEVPURGE_WHITELIST[@]}"; do

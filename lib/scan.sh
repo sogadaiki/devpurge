@@ -24,6 +24,10 @@ _dp_size_kb() {
 # Args: $1=id $2=path $3=tier $4=desc $5=size_kb
 _dp_add_result() {
   local id="$1" path="$2" tier="$3" desc="$4" size_kb="$5"
+  if [[ "$tier" == dev ]] && ! _dp_cache_idle "$path"; then
+    tier=review
+    desc="$desc (active, reserved for updates or status unknown)"
+  fi
   # '|' is the field separator; strip it from names derived from paths
   desc="${desc//|/_}"
   local size_bytes=$((size_kb * 1024))
@@ -36,6 +40,14 @@ _dp_add_result() {
   else
     SCAN_TOTAL_BYTES=$((SCAN_TOTAL_BYTES + size_bytes))
   fi
+}
+
+_dp_cache_idle() {
+  case "$1" in
+    "$HOME"/Library/Caches/*.ShipIt|"$HOME"/Library/Caches/*-updater) return 1 ;;
+    "$HOME"/.npm/_npx|"$HOME"/Library/Caches/Google/Chrome) _dp_storage_guard idle "$1" ;;
+    *) return 0 ;;
+  esac
 }
 
 # Generic project-artifact scanner (node_modules, .next, etc.)
@@ -479,6 +491,35 @@ _dp_scan_review_targets() {
   return 0
 }
 
+_dp_gradle_ready() {
+  local path="$1"
+  devpurge_is_excluded "$path" && return 1
+  devpurge_is_protected "$path" && return 1
+  _dp_contains_exclusion "$path" && return 1
+  _dp_storage_guard gradle "$path" "${DEVPURGE_PROTECT_PATTERNS[@]+"${DEVPURGE_PROTECT_PATTERNS[@]}"}"
+}
+
+_dp_scan_gradle() {
+  local path size_kb tier version desc
+  for path in "$HOME"/.gradle/caches/*/transforms; do
+    [[ -d "$path" && ! -L "$path" ]] || continue
+    version="${path%/*}"
+    version="${version##*/}"
+    [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || continue
+    devpurge_is_excluded "$path" && continue
+    size_kb=$(_dp_size_kb "$path")
+    [[ -n "$size_kb" && "$size_kb" -ge 1024 ]] || continue
+    tier=dev
+    desc="Gradle ${version} transforms"
+    if ! _dp_gradle_ready "$path"; then
+      tier=review
+      desc="$desc (in use or rebuild not verified)"
+    fi
+    _dp_add_result "D08-${version//./-}" "$path" "$tier" "$desc" "$size_kb"
+  done
+  return 0
+}
+
 # Scan all paths and populate SCAN_RESULTS
 # Args: $1 = "all" to include caution tier, "ai" for AI-only, "" for ai+dev
 devpurge_scan() {
@@ -493,6 +534,15 @@ devpurge_scan() {
 
   dp_info "Scanning cache directories..."
   printf "\n"
+
+  if [[ "${OPT_FREE_BYTES:-0}" -gt 0 ]]; then
+    _dp_scan_gradle
+    if [[ "${DEVPURGE_WORKTREE_AUTO:-0}" == 1 && "${DEVPURGE_SKIP_WORKTREES:-0}" != 1 ]]; then
+      devpurge_scan_worktrees
+    fi
+    _dp_sort_results
+    return 0
+  fi
 
   local count=0
   local total=${#DEVPURGE_PATHS[@]}
@@ -533,6 +583,10 @@ devpurge_scan() {
   done
 
   printf "\r%-80s\r" " "
+
+  if [[ "$mode" != "ai" ]]; then
+    _dp_scan_gradle
+  fi
 
   # Stale git worktree detection (before project scan so artifacts inside
   # removable worktrees are not double-counted)
@@ -617,7 +671,10 @@ devpurge_scan() {
   if [[ "$mode" != "ai" ]] && declare -F devpurge_scan_archive >/dev/null; then
     devpurge_scan_archive
   fi
+  _dp_sort_results
+}
 
+_dp_sort_results() {
   if [[ ${#SCAN_RESULTS[@]} -gt 0 ]]; then
     local sorted=()
     local line

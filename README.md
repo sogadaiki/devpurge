@@ -1,5 +1,13 @@
 # devpurge
 
+## 空き容量に目標を設ける
+
+`devpurge --free-to 200 -n` で、ホームのあるディスクの実空き、200 GBまでの不足分、整理候補を確認できます。実行は `devpurge --free-to 200`。候補をサイズ順で処理し、各項目の前に空きを測り直します。すでに目標以上ならすぐ終了します。数値は今回の実行だけに使い、1 GB は10億バイトです。
+
+対象は再生成の条件を確認したGradleの変換キャッシュと、`worktree_auto=1` で許可したクリーンな作業コピーのうち、HEADが既定ブランチに統合済みのものに限ります。`--no-worktrees` を付けると変換キャッシュだけに絞れます。アーカイブの期限処理、ビルドの世代整理、ブランチ・隔離データの削除は行いません。実行時の終了コードは達成で0、計測・処理エラーで1、候補を処理しきっても不足なら2です。
+
+通常の清掃でも処理した項目の容量とディスク全体の実空きの変化を別々に表示します。APFSの共有ブロックや他の処理で両者は変わります。JSONでは `free_bytes`、`goal_bytes`、`shortfall_bytes` を参照できます。未設定・不明は `null` です。
+
 ## 案件のデータ索引
 
 「余白」の「データ索引」で、各案件の原本、納品物、一時的な出力やコピーについて、担当・理由・次に見直す条件を記録できます。Gitを使わない動画・ゲーム制作フォルダにも対応しています。ターミナルからは `devpurge index list . --json` で同じ記録を読めます。[作業後に索引を残す手順](docs/project-index.md)
@@ -163,6 +171,7 @@ devpurge --exclude ~/Projects/my-app/node_modules
 | Flag | Description |
 |------|-------------|
 | `-n, --dry-run` | Scan only, don't delete anything |
+| `--free-to GB` | Stop once the home volume has this much free space. Use a positive whole number of decimal GB. Supports `-n`, `--json`, `--no-worktrees`, exclusions and `-y`. |
 | `-a, --all` | Include caution-level caches |
 | `-y, --yes` | Skip confirmation prompt |
 | `-s, --share` | Generate shareable summary after cleanup |
@@ -236,6 +245,8 @@ Each removal attempt is logged (epoch, repo, path, branch, SHA) to `~/Library/Ap
 
 Unattended runs (`-y`, e.g. cron) skip worktree removal entirely unless you opt in with `worktree_auto=1`. Idle threshold configurable via `worktree_age_days=N` in `~/.devpurgerc`.
 
+The CLI checks open files and symlinks from the same repository’s registered checkouts, including links to files inside nested build projects. The link scan skips Git internals and dependency or import caches. An incomplete check holds the worktree. Use `exclude=` for dependencies outside this scope.
+
 Idle age means the HEAD commit timestamp, not the last time an editor opened the checkout. Lock ongoing work with `git worktree lock <path>` or exclude its path. Push status uses locally cached `origin/<branch>` refs; the scan does not fetch.
 
 ### Review (v0.4.0 new — reported, NEVER deleted)
@@ -257,6 +268,8 @@ The same weekly run saves a private `project-storage-review.json` in that log di
 Claude Desktop VM bundles, Claude Code CLI/plugin/debug caches, Codex CLI runtime cache, Gemini CLI temp sessions, Cursor, Codeium, Kiro, uv, Playwright, Puppeteer, Bun.
 
 ### Standard Dev Tools
+
+Gradle cleanup measures each version’s `transforms` separately. It requires a matching local Gradle distribution, cached dependencies, recognized metadata and an idle environment. The dependency store stays available. Active Chrome and npx caches, ShipIt and updater folders stay in review.
 
 npm (+npx), pnpm store, Yarn, Homebrew, Chrome (browser cache + Service Workers + IndexedDB + component cache), VS Code (extensions + bytecode cache), pip, Poetry, Cargo, Gradle, Maven, Xcode (DerivedData, archives, simulator caches), Go, Deno, Composer, TypeScript ATA, Electron, electron-builder, SwiftPM, JetBrains, Android build cache, Adobe media cache, system logs, and more.
 
@@ -362,7 +375,7 @@ https://github.com/sogadaiki/devpurge
 ## Requirements
 
 - macOS (any version with Bash 3.2+)
-- No dependencies. Pure Bash.
+- Python 3.9+ for storage checks and the Python subcommands. Git and lsof are required for worktree eligibility.
 
 ## License
 
